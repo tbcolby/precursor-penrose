@@ -1,0 +1,14 @@
+{
+    "penrose": {
+        "context_name": "Penrose Tiler",
+        "menu_name": {
+            "appmenu.penrose": {
+                "en": "Penrose Tiler",
+                "en-tts": "Penrose Tiler",
+                "fr": "Penrose Tiler",
+                "ja": "Penrose Tiler",
+                "zh": "Penrose Tiler"
+            }
+        }
+    }
+}

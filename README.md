@@ -1,58 +1,60 @@
 # Penrose Tiler
 
-An aperiodic Penrose tiling generator for the [Precursor](https://precursor.dev) handheld, rendering P2 (kite and dart) tilings via Robinson triangle subdivision on the 336×536 monochrome 1-bit display.
+Penrose P3 (thick and thin rhomb) tilings for the [Precursor](https://precursor.dev) handheld, built by Robinson triangle deflation and drawn on the 1-bit display.
+
+Version 0.2. Not yet run on Renode or hardware: `capture.py` is written but unrun.
 
 ## Features
 
-- **Aperiodic tilings** — Penrose P2 patterns that never repeat
-- **Two seed types** — Decagon and Star initial configurations
-- **Adjustable detail** — Subdivision levels 1-7
-- **Interactive zoom** — Change subdivision level while viewing
-- **Golden ratio math** — Integer approximation (1618/1000) for subdivision
+- Correct P3 deflation. A Robinson triangle is half a rhomb. An acute triangle (36 degree apex) splits into 2 children, an obtuse one (108 degree apex) into 3, so triangle counts grow by phi squared (about 2.6x) per level. Tests check the side ratios of every triangle at every level, that total area is conserved, that no triangles overlap, and the exact counts (decagon 10, 20, 50, 130, 340, 890, 2,330, 6,100).
+- Two seeds: Decagon (ten acute triangles around a point) and Star (five thick rhombs, ten obtuse triangles).
+- Levels 1 to 7 (the star stops at 6; see below). Up/Down in the viewer changes the level in place.
+- Rhomb edges only: the diagonal shared by the two halves of a rhomb is not drawn and shared edges are drawn once. The outer rim keeps its unmatched edges.
+- Sized to the canvas (radius is half the shorter side), drawn as batched line segments clipped to the content area.
+- Integer maths only: 16.16 coordinates, 1/phi = 40503/65536, shared fixed-point trig from `precursor-appkit-core`.
 
-## Controls
+## Keys
 
-| Key | Action |
-|-----|--------|
-| Up/Down | Navigate menu / change level while viewing |
-| Left/Right | Toggle seed type / adjust level |
-| Enter | Generate tiling / return to menu |
-| Menu | Quit from main menu |
+Every screen leaves with Backspace or F4 (the `∴` menu key belongs to the OS).
 
-## Architecture
+| Screen | Keys |
+|--------|------|
+| Menu | Up/Down choose a field, Left/Right change seed or level, Enter on Generate draws (Enter on Seed toggles it), Backspace/F4 leave the app |
+| Tiling | Up/Down level, Left/Enter/Backspace/F4 back to the menu |
 
-- `tiling.rs` — Robinson triangle subdivision, golden ratio interpolation, decagon/star seeds, edge extraction
-- `app.rs` — 2-state machine (Menu → Viewing), interactive level adjustment
-- `ui.rs` — Menu with info text, edge rendering with clipping
-- `main.rs` — Standard Xous event loop
+## Storage
 
-## How It Works
+Nothing is saved.
 
-1. Start with a seed of 10 Robinson triangles (decagon or star)
-2. Recursively subdivide each triangle using golden ratio splitting
-3. Acute triangles split into 1 acute + 1 obtuse
-4. Obtuse triangles split into 1 obtuse + 1 acute
-5. After N levels, extract all triangle edges for rendering
-6. Result: Penrose P2 aperiodic tiling with 5-fold symmetry
+## Layout
 
----
+```
+core/          penrose-core: Robinson deflation, seeds, edge extraction, menu state (13 tests)
+src/main.rs    registration and message routing (no pump: nothing animates)
+src/app.rs     keys -> core, drawing
+```
 
-## Development
+Building: `bin/integrate --xous-root <xous-core> --grade <this repo>` from [xous-dev-toolkit](https://github.com/tbcolby/xous-dev-toolkit). Host tests: `cd core && cargo test`. Manifest: `manifest-fragment.json`, key `penrose` (GAM app name `gam::APP_NAME_PENROSE`).
 
-This app was developed using the methodology described in [xous-dev-toolkit](https://github.com/tbcolby/xous-dev-toolkit) — an LLM-assisted approach to Precursor app development on macOS ARM64.
+## Fixed from the 0.1 audit
 
----
+- Seed radius 200 "pixels" was fed to a `/1000` scale, so every vertex became the centre and the screen showed one dot. Coordinates are now 16.16 pixels; a test checks the seed vertices lie on the circle at 36 degree steps and that a level-4 figure has over 100 distinct vertices spanning the circle.
+- The shared sine returned 0 at 90 degrees; replaced by `fixed::sin/cos` (tested against f64).
+- Obtuse triangles split into 2 children: not a Penrose tiling. Now 3 children, checked as above.
+- The "star" seed emitted overlapping double triangles that were not Robinson triangles. It is replaced by a real star: five thick rhombs around a point, with exact side ratios and area tested.
+- Docs said P2 (kite and dart) while the code was P3 (rhombs): the docs say P3.
+- Every triangle edge was drawn, including rhomb diagonals, and interior edges twice: only rhomb sides are drawn, once.
+- Segments with one end off screen were dropped: they are clipped.
+- phi as 1618/1000 with truncating lerp: 16.16 with rounding.
+- Unbounded growth: a triangle budget of 7,000 (about 200 KB of triangles at the top level) limits the level.
+
+## Limitations
+
+- The star seed tops out at level 6 (3,770 triangles) because level 7 would exceed the 7,000-triangle budget; the decagon reaches level 7 (6,100).
+- Level 7 is computed in one go when you press the key (about 6,000 triangles plus an edge sort). It is not sliced.
+- The figure is clipped to the canvas, not zoomable or pannable.
+- The seeds are Penrose vertex configurations, not a choice of patch: the outline is a decagon or star, not a cut from an infinite tiling.
 
 ## Author
 
-Made by Tyler Colby — [Colby's Data Movers, LLC](https://colbysdatamovers.com)
-
-Contact: [tyler@colbysdatamovers.com](mailto:tyler@colbysdatamovers.com) | [GitHub Issues](https://github.com/tbcolby/precursor-penrose/issues)
-
----
-
-## License
-
-Licensed under the Apache License, Version 2.0.
-
-See [LICENSE](LICENSE) for the full text.
+Made by Tyler Colby, [Colby's Data Movers, LLC](https://colbysdatamovers.com). Apache-2.0, see [LICENSE](LICENSE).
