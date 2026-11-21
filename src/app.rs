@@ -1,175 +1,82 @@
-//! State machine for Penrose Tiler.
-//!
-//! States:
-//!   Menu      — choose seed type and subdivision level
-//!   Viewing   — display the tiling
+//! Keys -> core, and drawing: a settings menu and the tiling as batched,
+//! clipped line segments.
 
-extern crate alloc;
-use alloc::vec::Vec;
-use alloc::format;
+use gam::GlyphStyle;
+use penrose_core::model::{Model, Outcome, Screen as View};
+use precursor_appkit::keys::Key;
+use precursor_appkit::layout::ListState;
+use precursor_appkit::screen::Screen;
 
-use crate::tiling;
-
-const KEY_UP: char = '\u{F700}';
-const KEY_DOWN: char = '\u{F701}';
-const KEY_LEFT: char = '\u{F702}';
-const KEY_RIGHT: char = '\u{F703}';
-const KEY_ENTER: char = '\u{000D}';
-const KEY_MENU: char = '\u{2234}';
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AppState {
-    Menu,
-    Viewing,
+#[derive(PartialEq, Eq)]
+pub enum Action {
+    Stay,
+    Leave,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SeedType {
-    Decagon,
-    Star,
+pub struct App {
+    screen: Screen,
+    model: Model,
 }
 
-impl SeedType {
-    pub fn label(&self) -> &'static str {
-        match self {
-            SeedType::Decagon => "Decagon",
-            SeedType::Star => "Star",
-        }
-    }
-}
+impl App {
+    pub fn new(screen: Screen) -> Self { Self { screen, model: Model::new() } }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum MenuField {
-    Seed,
-    Level,
-    Generate,
-}
+    pub fn screen(&self) -> &Screen { &self.screen }
 
-pub struct PenroseApp {
-    pub state: AppState,
-    pub needs_redraw: bool,
-
-    pub menu_field: MenuField,
-    pub seed_type: SeedType,
-    pub level: i32,
-
-    // Rendered edges
-    pub edges: Vec<(i16, i16, i16, i16)>,
-    pub triangle_count: usize,
-}
-
-impl PenroseApp {
-    pub fn new() -> Self {
-        Self {
-            state: AppState::Menu,
-            needs_redraw: true,
-            menu_field: MenuField::Seed,
-            seed_type: SeedType::Decagon,
-            level: 4,
-            edges: Vec::new(),
-            triangle_count: 0,
+    pub fn on_key(&mut self, key: Key) -> Action {
+        match self.model.on_key(key) {
+            Outcome::Leave => Action::Leave,
+            Outcome::Stay => Action::Stay,
         }
     }
 
-    fn compute_tiling(&mut self) {
-        let cx = 0i32;
-        let cy = 0i32;
-        let radius = 200i32;
-
-        let mut triangles = match self.seed_type {
-            SeedType::Decagon => tiling::initial_decagon(cx, cy, radius),
-            SeedType::Star => tiling::initial_star(cx, cy, radius),
-        };
-
-        for _ in 0..self.level {
-            triangles = tiling::subdivide(&triangles);
-        }
-
-        self.triangle_count = triangles.len();
-
-        // Convert to screen edges
-        let screen_cx: i16 = 168;
-        let screen_cy: i16 = 260;
-        let scale = 1; // already sized via radius
-        self.edges = tiling::edges_to_screen(&triangles, scale, screen_cx, screen_cy);
+    pub fn on_foreground(&mut self) {
+        self.screen.refresh_size();
+        self.draw();
     }
 
-    pub fn handle_key(&mut self, key: char) -> bool {
-        self.needs_redraw = true;
-        match self.state {
-            AppState::Menu => self.handle_menu(key),
-            AppState::Viewing => self.handle_viewing(key),
+    pub fn draw(&mut self) {
+        self.screen.clear();
+        match self.model.screen {
+            View::Menu => self.draw_menu(),
+            View::Viewing => self.draw_viewing(),
         }
+        self.screen.flush();
     }
 
-    fn handle_menu(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU => return false,
-            KEY_UP => {
-                self.menu_field = match self.menu_field {
-                    MenuField::Seed => MenuField::Generate,
-                    MenuField::Level => MenuField::Seed,
-                    MenuField::Generate => MenuField::Level,
-                };
-            }
-            KEY_DOWN => {
-                self.menu_field = match self.menu_field {
-                    MenuField::Seed => MenuField::Level,
-                    MenuField::Level => MenuField::Generate,
-                    MenuField::Generate => MenuField::Seed,
-                };
-            }
-            KEY_LEFT | KEY_RIGHT => {
-                match self.menu_field {
-                    MenuField::Seed => {
-                        self.seed_type = match self.seed_type {
-                            SeedType::Decagon => SeedType::Star,
-                            SeedType::Star => SeedType::Decagon,
-                        };
-                    }
-                    MenuField::Level => {
-                        let delta = if key == KEY_RIGHT { 1 } else { -1 };
-                        self.level = (self.level + delta).max(1).min(7);
-                    }
-                    _ => {}
-                }
-            }
-            KEY_ENTER => {
-                if self.menu_field == MenuField::Generate {
-                    self.compute_tiling();
-                    self.state = AppState::Viewing;
-                } else if self.menu_field == MenuField::Seed {
-                    self.seed_type = match self.seed_type {
-                        SeedType::Decagon => SeedType::Star,
-                        SeedType::Star => SeedType::Decagon,
-                    };
-                }
-            }
-            _ => {}
-        }
-        true
+    fn draw_menu(&mut self) {
+        let top = self.screen.header("Penrose Tiler");
+        let bottom = self.screen.footer("↑↓ field · ←→ change · ⏎ generate · ⌫ back");
+        let labels = self.model.labels();
+        let state = ListState { selected: self.model.field, top: 0 };
+        let rows = self.screen.list(top, bottom, &labels, &state);
+        let y = top + rows as isize * (self.screen.line_height(GlyphStyle::Regular) + 4) + 8;
+        self.screen.para(
+            y,
+            bottom,
+            GlyphStyle::Small,
+            "Penrose P3 tilings (thick and thin rhombs) from Robinson triangles. \
+             Each level deflates every triangle; counts grow by about 2.6x.",
+        );
     }
 
-    fn handle_viewing(&mut self, key: char) -> bool {
-        match key {
-            KEY_MENU | KEY_LEFT | KEY_ENTER => {
-                self.state = AppState::Menu;
-            }
-            KEY_UP => {
-                // Increase level and recompute
-                if self.level < 7 {
-                    self.level += 1;
-                    self.compute_tiling();
-                }
-            }
-            KEY_DOWN => {
-                if self.level > 1 {
-                    self.level -= 1;
-                    self.compute_tiling();
-                }
-            }
-            _ => {}
-        }
-        true
+    fn draw_viewing(&mut self) {
+        let size = self.screen.size();
+        let w = size.x as i32;
+        // Same geometry as Screen::header / Screen::footer.
+        let top = self.screen.line_height(GlyphStyle::Bold) + 8;
+        let bottom = size.y - self.screen.line_height(GlyphStyle::Small) - 6;
+        let h = (bottom - top).max(1) as i32;
+        let (label, level) = (self.model.seed.label(), self.model.level);
+        let fig = self.model.figure(w, h);
+        let title = format!("{label} L{level} ({} tri)", fig.triangles);
+        let dy = top as i32;
+        self.screen.lines(
+            fig.segments.iter().map(|&((x0, y0), (x1, y1))| ((x0, y0 + dy), (x1, y1 + dy))),
+            ((0, dy), (w - 1, dy + h - 1)),
+            1,
+        );
+        self.screen.header(&title);
+        self.screen.footer("↑↓ level · ⏎/⌫ back");
     }
 }
