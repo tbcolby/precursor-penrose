@@ -21,7 +21,7 @@ Every screen leaves with Backspace or F4 (the `∴` menu key belongs to the OS).
 
 | Screen | Keys |
 |--------|------|
-| Menu | Up/Down choose a field, Left/Right change shape or level, Enter on Draw it opens the tiling (Enter on Shape changes it), Backspace/F4 leave the app |
+| Menu | Up/Down choose a field, Left/Right change shape or level, Enter on the level or Draw it opens the tiling (Enter on Shape changes it), Backspace/F4 leave the app |
 | Tiling | Up/Down level, Left/Right shape, Space shading, Enter/Backspace/F4 back to the menu |
 
 ## Storage

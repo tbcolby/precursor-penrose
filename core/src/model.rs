@@ -69,9 +69,9 @@ impl Model {
                     Field::Generate => {}
                 },
                 Key::Enter => match FIELDS[self.field] {
-                    Field::Generate => self.screen = Screen::Viewing,
+                    // Enter on the level draws it too: a row that ignores Enter feels broken.
+                    Field::Generate | Field::Level => self.screen = Screen::Viewing,
                     Field::Seed => self.step_seed(true),
-                    Field::Level => {}
                 },
                 k if k.is_back() => return Outcome::Leave,
                 _ => {}
@@ -165,7 +165,11 @@ mod tests {
         let mut m = Model::new();
         m.on_key(Key::Enter);
         assert_eq!(m.screen, Screen::Menu, "Enter on Shape only changes it");
-        m.on_key(Key::Up);
+        m.on_key(Key::Down);
+        m.on_key(Key::Enter);
+        assert_eq!(m.screen, Screen::Viewing, "Enter on Level draws");
+        m.on_key(Key::Backspace);
+        m.on_key(Key::Down);
         m.on_key(Key::Enter);
         assert_eq!(m.screen, Screen::Viewing);
         m.on_key(Key::Up);
