@@ -27,6 +27,19 @@ impl Raster {
     pub fn clear(&mut self) { self.bits.fill(0); }
     pub fn dot(&self, x: usize, y: usize) -> bool { self.bits[y * self.stride + x / 32] >> (x % 32) & 1 == 1 }
 
+    /// How dark each block is, in 1/256: 32 dots across, `down` blocks down.
+    pub fn darkness(&self, down: usize) -> Vec<u32> {
+        let rows = (self.h / down).max(1);
+        let mut dark = Vec::with_capacity(self.stride * down);
+        for band in self.bits.chunks_exact(rows * self.stride).take(down) {
+            for x in 0..self.stride {
+                let n: u32 = band.iter().skip(x).step_by(self.stride).map(|v| v.count_ones()).sum();
+                dark.push(n * 8 / rows as u32);
+            }
+        }
+        dark
+    }
+
     /// Mark one edge of a closed shape, in 1/16 pixels. Points may lie outside.
     pub fn edge(&mut self, a: (i32, i32), b: (i32, i32)) {
         let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };

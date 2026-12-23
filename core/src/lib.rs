@@ -4,6 +4,7 @@
 //! * [`raster`]: a one-bit picture filled by parity.
 //! * [`model`]: where one stands, what the keys do, how tiles are laid and turn.
 
+pub mod calm;
 pub mod model;
 pub mod plane;
 pub mod raster;

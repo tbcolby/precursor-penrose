@@ -3,6 +3,7 @@
 
 use gam::menu::{PixelColor, Point};
 use gam::GlyphStyle;
+use penrose_core::calm::Calm;
 use penrose_core::model::{Model, Outcome};
 use penrose_core::raster::Raster;
 use precursor_appkit::keys::Key;
@@ -26,22 +27,28 @@ pub struct App {
     /// The picture as it is on the screen, and how many rows of it.
     shown: Raster,
     shown_rows: isize,
+    clock: ticktimer_server::Ticktimer,
+    calm: Calm,
+    /// A picture waits because showing it now would flash.
+    waiting: bool,
 }
 
 impl App {
     pub fn new(screen: Screen) -> Self {
         let size = screen.size();
-        Self { screen, model: Model::new(), picture: Raster::new(size.x as usize, size.y as usize), shown: Raster::default(), shown_rows: 0 }
+        Self { screen, model: Model::new(), picture: Raster::new(size.x as usize, size.y as usize), shown: Raster::default(), shown_rows: 0, clock: ticktimer_server::Ticktimer::new().unwrap(), calm: Calm::default(), waiting: false }
     }
 
     pub fn screen(&self) -> &Screen { &self.screen }
 
     /// The pump runs only while tiles are laid or turn.
-    pub fn animating(&self) -> bool { self.model.animating() }
+    pub fn animating(&self) -> bool { self.waiting || self.model.animating() }
 
     pub fn on_tick(&mut self) {
         if self.animating() {
-            self.model.tick();
+            if self.model.animating() {
+                self.model.tick();
+            }
             self.draw_changes();
         }
     }
@@ -55,6 +62,16 @@ impl App {
 
     pub fn on_foreground(&mut self) { self.screen.refresh_size(); }
 
+    /// Work out the picture. If it would make the screen flash, the last one stays for now.
+    fn render(&mut self) {
+        self.model.render(&mut self.picture);
+        let first = self.shown.width() != self.picture.width();
+        self.waiting = !self.calm.allow(&self.picture, self.clock.elapsed_ms()) && !first;
+        if self.waiting {
+            self.picture.clone_from(&self.shown);
+        }
+    }
+
     /// Rows of the picture that can be seen.
     fn rows(&self) -> isize { self.screen.size().y - if self.model.words() { WORDS } else { 0 } }
 
@@ -65,7 +82,7 @@ impl App {
 
     pub fn draw(&mut self) {
         self.screen.clear();
-        self.model.render(&mut self.picture);
+        self.render();
         let rows = self.rows();
         for y in 0..(rows as usize).min(self.picture.height()) {
             self.screen.fill_rects(self.picture.runs(y).map(Self::run(y)), PixelColor::Dark);
@@ -83,7 +100,7 @@ impl App {
         if self.rows() != self.shown_rows {
             return self.draw();
         }
-        self.model.render(&mut self.picture);
+        self.render();
         if self.picture == self.shown {
             return;
         }
