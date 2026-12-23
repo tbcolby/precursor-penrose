@@ -11,7 +11,9 @@ use crate::raster::Raster;
 const DOWN: usize = 16;
 /// Changes of brightness in a second that are fine: three there and back.
 const MOST: usize = 6;
-const SECOND_MS: u64 = 1000;
+/// A second, and a quarter more: a picture can reach the screen late, and the
+/// next one on time, so what was spread over more than a second may not be.
+const WINDOW_MS: u64 = 1250;
 
 #[derive(Clone, Copy, Default)]
 struct Block {
@@ -31,15 +33,15 @@ impl Calm {
     /// May this picture be shown at this time? If the answer is yes it counts
     /// as shown.
     pub fn allow(&mut self, picture: &Raster, now_ms: u64) -> bool {
-        // Times start at one second, so that 0 is long ago.
-        let now = now_ms + SECOND_MS;
+        // Times start one window in, so that 0 is long ago.
+        let now = now_ms + WINDOW_MS;
         let dark = picture.darkness(DOWN);
         if self.blocks.len() != dark.len() {
             self.blocks = dark.iter().map(|&peak| Block { peak, rising: peak >= 25, ..Block::default() }).collect();
             return true;
         }
         let turns = |b: &Block, d: u32| if b.rising { b.peak >= d + 25 } else { d >= b.peak + 25 };
-        let due = |(b, &d): &(&Block, &u32)| b.turned[MOST - turns(b, d) as usize] + SECOND_MS > now;
+        let due = |(b, &d): &(&Block, &u32)| b.turned[MOST - turns(b, d) as usize] + WINDOW_MS > now;
         let many = self.blocks.iter().zip(&dark).filter(due).count();
         // A quarter is the limit; a fifth leaves room for what lies between blocks.
         if many * 5 >= self.blocks.len() {
@@ -94,9 +96,30 @@ mod tests {
         assert!(most <= Some(MOST + 1) && changes.len() > 30, "{most:?} in a second, {} in all", changes.len());
     }
 
+    /// Each picture may reach the screen up to a quarter of a second late.
+    #[test]
+    fn late_pictures_do_not_add_up_to_a_flash() {
+        for step in [20, 50, 90, 130, 170] {
+            let mut c = Calm::default();
+            let (mut seen, mut last, mut x) = (Vec::<u64>::new(), None, 7u64);
+            for i in 0..2_000 {
+                let (dark, at) = (i % 2 == 0, i * step);
+                if c.allow(&stripes(dark, 1), at) && last != Some(dark) {
+                    x = x * 1_103_515_245 % 2_147_483_647;
+                    let due = at + x % 250;
+                    seen.push(seen.last().map_or(due, |&l| due.max(l)));
+                    last = Some(dark);
+                }
+            }
+            // The first picture is no change.
+            let most = seen[1..].iter().map(|&t| seen[1..].iter().filter(|&&u| u >= t && u < t + 1000).count()).max();
+            assert!(most <= Some(MOST), "{step}: {most:?}");
+        }
+    }
+
     #[test]
     fn slow_changes_and_small_ones_are_left_alone() {
-        assert_eq!(shown(200, 1), 50);
+        assert_eq!(shown(250, 1), 40);
         assert_eq!(shown(50, 8), 200);
     }
 }
