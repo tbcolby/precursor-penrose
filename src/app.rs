@@ -46,37 +46,39 @@ impl App {
 
     fn draw_menu(&mut self) {
         let top = self.screen.header("Penrose Tiler");
-        let bottom = self.screen.footer("↑↓ field · ←→ change · ⏎ generate · ⌫ back");
+        let bottom = self.screen.footer("↑↓ choose · ←→ change · ⏎ go · Backspace leave");
         let labels = self.model.labels();
         let state = ListState { selected: self.model.field, top: 0 };
-        let rows = self.screen.list(top, bottom, &labels, &state);
-        let y = top + rows as isize * (self.screen.line_height(GlyphStyle::Regular) + 4) + 8;
-        self.screen.para(
-            y,
-            bottom,
-            GlyphStyle::Small,
-            "Penrose P3 tilings (thick and thin rhombs) from Robinson triangles. \
-             Each level deflates every triangle; counts grow by about 2.6x.",
-        );
+        // The list takes the rows it needs, a note goes at the foot, the tiling in between.
+        let end = top + labels.len() as isize * (self.screen.line_height(GlyphStyle::Regular) + 4);
+        self.screen.list(top, end, &labels, &state);
+        let note = bottom - 2 * self.screen.line_height(GlyphStyle::Small);
+        self.screen.para(note, bottom, GlyphStyle::Small, "Two shapes of tile cover the plane, and the pattern never repeats.");
+        self.draw_figure(end + 8, note - 6);
     }
 
     fn draw_viewing(&mut self) {
-        let size = self.screen.size();
-        let w = size.x as i32;
-        // Same geometry as Screen::header / Screen::footer.
-        let top = self.screen.line_height(GlyphStyle::Bold) + 8;
-        let bottom = size.y - self.screen.line_height(GlyphStyle::Small) - 6;
-        let h = (bottom - top).max(1) as i32;
-        let (label, level) = (self.model.seed.label(), self.model.level);
+        let ((_, top), (_, bottom)) = self.screen.content_area();
+        self.draw_figure(top as isize, bottom as isize);
+        let title = format!("{} · level {}", self.model.seed.label(), self.model.level);
+        self.screen.header(&title);
+        self.screen.footer("↑↓ level · ←→ shape · Space shade · Backspace");
+    }
+
+    /// The tiling, fitted between rows `top` and `bottom`.
+    fn draw_figure(&mut self, top: isize, bottom: isize) {
+        let w = self.screen.size().x as i32;
+        let (dy, h) = (top as i32, (bottom - top) as i32);
+        if h < 60 {
+            return;
+        }
+        let shaded = self.model.shaded;
         let fig = self.model.figure(w, h);
-        let title = format!("{label} L{level} ({} tri)", fig.triangles);
-        let dy = top as i32;
+        let shading = if shaded { fig.shading.as_slice() } else { &[] };
         self.screen.lines(
-            fig.segments.iter().map(|&((x0, y0), (x1, y1))| ((x0, y0 + dy), (x1, y1 + dy))),
+            fig.segments.iter().chain(shading).map(|&((x0, y0), (x1, y1))| ((x0, y0 + dy), (x1, y1 + dy))),
             ((0, dy), (w - 1, dy + h - 1)),
             1,
         );
-        self.screen.header(&title);
-        self.screen.footer("↑↓ level · ⏎/⌫ back");
     }
 }

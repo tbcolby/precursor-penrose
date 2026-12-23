@@ -22,7 +22,7 @@
 //!
 //! Coordinates are 16.16 pixels relative to the figure's centre.
 
-use precursor_appkit_core::fixed::{cos, mul, sin, step_angle};
+use precursor_appkit_core::fixed::{cos, mul, sin, step_angle, TURN};
 
 /// 16.16 point (pixels, relative to the figure centre).
 pub type Pt = (i32, i32);
@@ -78,6 +78,8 @@ pub fn subdivide(tris: &[Triangle]) -> Vec<Triangle> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seed {
+    /// The middle of a decagon larger than the screen, so tiles reach every edge.
+    Full,
     /// Ten acute triangles around a point (a decagon: "sun" arrangement).
     Decagon,
     /// Five thick rhombs around a point (ten obtuse triangles): a five-pointed star.
@@ -87,15 +89,35 @@ pub enum Seed {
 impl Seed {
     pub fn label(self) -> &'static str {
         match self {
+            Seed::Full => "Full screen",
             Seed::Decagon => "Decagon",
             Seed::Star => "Star",
         }
     }
 
-    pub fn toggle(self) -> Seed {
+    /// The seed after this one (or before it, when `forward` is false).
+    pub fn next(self, forward: bool) -> Seed {
+        match (self, forward) {
+            (Seed::Full, true) | (Seed::Star, false) => Seed::Decagon,
+            (Seed::Decagon, true) | (Seed::Full, false) => Seed::Star,
+            (Seed::Star, true) | (Seed::Decagon, false) => Seed::Full,
+        }
+    }
+
+    /// Radius and centre that fit the seed in `w` x `h` pixels (or cover them,
+    /// for [`Seed::Full`]).
+    pub fn place(self, w: i32, h: i32) -> (i32, Px) {
+        let (hw, hh) = ((w / 2 - 4).max(8), (h / 2 - 4).max(8));
+        let mid = (w / 2, h / 2);
         match self {
-            Seed::Decagon => Seed::Star,
-            Seed::Star => Seed::Decagon,
+            Seed::Decagon => (hw.min(hh), mid),
+            // One point up: 0.951 r to each side, r above and 0.809 r below.
+            Seed::Star => {
+                let r = (hw * 1000 / 952).min(hh * 2000 / 1810);
+                (r, (mid.0, mid.1 + r * 191 / 2000))
+            }
+            // The decagon's flat sides are 0.951 r from its centre.
+            Seed::Full => (precursor_appkit_core::fixed::isqrt((w * w + h * h) as u64) as i32 * 1000 / 1900 + 2, mid),
         }
     }
 }
@@ -106,7 +128,7 @@ fn polar_q16(r_q16: i32, angle: i32) -> Pt { (mul(r_q16, cos(angle)), mul(r_q16,
 pub fn seed_triangles(seed: Seed, radius: i32) -> Vec<Triangle> {
     let r = radius << 16;
     match seed {
-        Seed::Decagon => (0..10)
+        Seed::Full | Seed::Decagon => (0..10)
             .map(|i| {
                 let p = polar_q16(r, step_angle(i, 10));
                 let q = polar_q16(r, step_angle(i + 1, 10));
@@ -118,11 +140,13 @@ pub fn seed_triangles(seed: Seed, radius: i32) -> Vec<Triangle> {
         Seed::Star => {
             // far vertex at `r`, apexes at r / phi, 36 degrees either side
             let s = ((r as i64 * INV_PHI + 32768) >> 16) as i32;
+            // 18 degrees more than a multiple of 36, so that one point is straight up
+            let angle = |k: i32| ((2 * k + 1) * TURN + 10) / 20;
             let mut v = Vec::with_capacity(10);
             for j in 0..5 {
-                let far = polar_q16(r, step_angle(2 * j + 1, 10));
+                let far = polar_q16(r, angle(2 * j + 1));
                 for k in [2 * j, 2 * j + 2] {
-                    let apex = polar_q16(s, step_angle(k, 10));
+                    let apex = polar_q16(s, angle(k));
                     v.push(Triangle { acute: false, a: apex, b: (0, 0), c: far });
                 }
             }
@@ -135,7 +159,7 @@ pub fn seed_triangles(seed: Seed, radius: i32) -> Vec<Triangle> {
 /// obtuse -> 1 acute + 2 obtuse.
 pub fn count_after(seed: Seed, level: u32) -> usize {
     let (mut a, mut o) = match seed {
-        Seed::Decagon => (10usize, 0usize),
+        Seed::Full | Seed::Decagon => (10usize, 0usize),
         Seed::Star => (0, 10),
     };
     for _ in 0..level {
@@ -157,6 +181,45 @@ pub fn generate(seed: Seed, radius: i32, level: u32) -> Vec<Triangle> {
         tris = subdivide(&tris);
     }
     tris
+}
+
+/// Like [`generate`], keeping only triangles that reach into the box `half`
+/// pixels either side of the centre. Children lie inside their parent, so what
+/// is outside can be dropped at every step.
+pub fn generate_within(seed: Seed, radius: i32, level: u32, half: Px) -> Vec<Triangle> {
+    let (hx, hy) = (half.0 << 16, half.1 << 16);
+    let mut tris = seed_triangles(seed, radius);
+    for _ in 0..level.min(max_level(seed)) {
+        tris = subdivide(&tris);
+        tris.retain(|t| {
+            let (x, y) = ([t.a.0, t.b.0, t.c.0], [t.a.1, t.b.1, t.c.1]);
+            let hits = |v: [i32; 3], h: i32| v.iter().any(|&p| p >= -h) && v.iter().any(|&p| p <= h);
+            hits(x, hx) && hits(y, hy)
+        });
+    }
+    tris
+}
+
+/// Pixels between the shading lines on a thin rhomb.
+pub const HATCH: i32 = 3;
+
+/// Shading for the thin rhombs: lines across each acute triangle, parallel to
+/// its base (the rhomb's short diagonal), so the two halves of a rhomb match.
+pub fn hatching(tris: &[Triangle], origin: Px) -> Vec<Seg> {
+    let mut out = Vec::new();
+    for t in tris.iter().filter(|t| t.acute) {
+        // height of the triangle in pixels, from the middle of the base to the apex
+        let mid = ((t.b.0 / 2 + t.c.0 / 2) as i64, (t.b.1 / 2 + t.c.1 / 2) as i64);
+        let (dx, dy) = (t.a.0 as i64 - mid.0, t.a.1 as i64 - mid.1);
+        let height = (precursor_appkit_core::fixed::isqrt((dx * dx + dy * dy) as u64) >> 16) as i32;
+        let n = (height / HATCH).max(1);
+        let along = |p: Pt, k: i32| {
+            let f = |a: i32, b: i32| a + ((b as i64 - a as i64) * k as i64 / n as i64) as i32;
+            (f(t.a.0, p.0), f(t.a.1, p.1))
+        };
+        out.extend((1..n).map(|k| (px(along(t.b, k), origin), px(along(t.c, k), origin))));
+    }
+    out
 }
 
 fn px(p: Pt, origin: Px) -> Px { (origin.0 + ((p.0 + 32768) >> 16), origin.1 + ((p.1 + 32768) >> 16)) }
@@ -334,6 +397,51 @@ mod tests {
             for level in 0..=MAX_LEVEL {
                 assert_eq!(generate(seed, 200, level).len(), count_after(seed, level.min(max_level(seed))));
             }
+        }
+    }
+
+    /// The whole screen is tiled: every spot lies in some triangle.
+    #[test]
+    fn full_seed_covers_the_screen_and_drops_what_is_off_it() {
+        for (w, h) in [(336, 456), (200, 300), (300, 200)] {
+            let (r, _) = Seed::Full.place(w, h);
+            for level in 1..=5 {
+                let tris = generate_within(Seed::Full, r, level, (w / 2, h / 2));
+                assert!(tris.len() < count_after(Seed::Full, level).max(21));
+                for y in (-h / 2..=h / 2).step_by(23) {
+                    for x in (-w / 2..=w / 2).step_by(23) {
+                        assert!(tris.iter().any(|t| inside(t, (x as f64 + 0.3, y as f64 + 0.2))), "gap at {x},{y} L{level}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Playtest: the star's points were sideways.
+    #[test]
+    fn star_points_up_and_is_centred() {
+        let (w, h) = (336, 456);
+        let (r, origin) = Seed::Star.place(w, h);
+        let e = edges(&generate(Seed::Star, r, 2), origin);
+        let pts: Vec<Px> = e.iter().flat_map(|&(a, b)| [a, b]).collect();
+        let top = pts.iter().map(|p| p.1).min().unwrap();
+        assert!(pts.iter().filter(|p| p.1 == top).all(|p| (p.0 - w / 2).abs() <= 1), "one point, in the middle");
+        let (x0, x1) = (pts.iter().map(|p| p.0).min().unwrap(), pts.iter().map(|p| p.0).max().unwrap());
+        let bottom = pts.iter().map(|p| p.1).max().unwrap();
+        assert!((x0 + x1 - w).abs() <= 2 && (top + bottom - h).abs() <= 4, "{x0}..{x1} {top}..{bottom}");
+        assert!(x0 >= 0 && x1 < w && x1 - x0 > w - 14);
+    }
+
+    #[test]
+    fn hatching_stays_inside_thin_rhombs() {
+        let tris = generate(Seed::Decagon, 160, 4);
+        let thin: Vec<&Triangle> = tris.iter().filter(|t| t.acute).collect();
+        let lines = hatching(&tris, (0, 0));
+        assert!(lines.len() > thin.len() * 3 && lines.len() < 3000);
+        for (p, q) in lines.iter().step_by(17) {
+            let m = ((p.0 + q.0) as f64 / 2.0, (p.1 + q.1) as f64 / 2.0);
+            let near = |t: &&Triangle| [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].iter().any(|d| inside(t, (m.0 + d.0, m.1 + d.1)));
+            assert!(thin.iter().any(near), "{p:?}-{q:?}");
         }
     }
 
