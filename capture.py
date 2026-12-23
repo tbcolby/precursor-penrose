@@ -16,18 +16,15 @@ def run(ctl, outdir) -> int:
         if not ctl.try_screenshot(os.path.join(outdir, name)):
             failures += 1
 
-    shot("01_menu.png")
-    ctl.timed_key("Up", after=0.5)      # wraps to Generate
-    ctl.inject_line("")                 # Enter: level 4 decagon
-    ctl.sleep(2.0)
-    shot("02_decagon_l4.png")
-    ctl.timed_key("Up", after=2.0)      # level 5
-    shot("03_decagon_l5.png")
-    ctl.timed_key("BackSpace", after=1.0)   # back to the menu
-    ctl.timed_key("Down", after=0.5)    # wraps to Seed
-    ctl.timed_key("Right", after=0.5)   # Star
-    ctl.timed_key("Up", after=0.5)
-    ctl.inject_line("")
-    ctl.sleep(2.0)
-    shot("04_star.png")
+    ctl.sleep(4.0)
+    shot("01_home.png")
+    ctl.inject_key(" ")
+    ctl.sleep(1.0)
+    shot("02_stars.png")
+    ctl.timed_key("Right", after=1.0)
+    ctl.inject_key("n")                 # somewhere far
+    ctl.sleep(1.0)
+    shot("03_laying.png")
+    ctl.sleep(4.0)
+    shot("04_far.png")
     return failures

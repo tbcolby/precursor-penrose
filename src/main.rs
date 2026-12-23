@@ -1,14 +1,13 @@
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-//! Penrose Tiler for Precursor. Deflation and edge extraction live in
-//! `penrose-core` (host-tested). This file routes messages; nothing animates,
-//! so there is no pump: the app is idle between key presses.
+//! Penrose tiles for Precursor. The plane lives in `penrose-core` (host-tested).
+//! This file routes messages and runs the pump that lays and turns the tiles.
 
 mod app;
 
 use num_traits::{FromPrimitive, ToPrimitive};
-use precursor_appkit::{app as kit, keys};
+use precursor_appkit::{app as kit, keys, pump};
 
 /// xous-names server name. Any unique string; NOT the GAM app name.
 const SERVER_NAME: &str = "_Penrose Tiler_";
@@ -18,6 +17,7 @@ pub(crate) enum AppOp {
     Redraw = 0,
     Rawkeys,
     FocusChange,
+    Tick,
     Quit,
 }
 
@@ -29,7 +29,7 @@ fn main() -> ! {
     let xns = xous_names::XousNames::new().unwrap();
     let sid = xns.register_name(SERVER_NAME, None).expect("can't register server");
 
-    // GAM app name comes from apps/manifest.json key "penrose".
+    // GAM app name comes from the apps/manifest.json key "penrose".
     let reg = kit::register(
         &xns,
         sid,
@@ -43,7 +43,9 @@ fn main() -> ! {
         },
     );
 
+    let pump = pump::Pump::spawn(xous::connect(sid).unwrap(), AppOp::Tick.to_usize().unwrap(), app::FRAME_MS);
     let mut app = app::App::new(reg.screen.buffered());
+    let mut foreground = true;
 
     loop {
         let msg = xous::receive_message(sid).unwrap();
@@ -56,6 +58,7 @@ fn main() -> ! {
             Some(AppOp::Rawkeys) => xous::msg_scalar_unpack!(msg, k1, k2, k3, k4, {
                 for key in keys::decode_rawkeys([k1, k2, k3, k4]) {
                     if app.on_key(key) == app::Action::Leave {
+                        pump.stop();
                         kit::leave(app.screen());
                     }
                 }
@@ -63,13 +66,26 @@ fn main() -> ! {
             }),
             Some(AppOp::FocusChange) => xous::msg_scalar_unpack!(msg, code, _, _, _, {
                 app.screen().invalidate();
-                if let gam::FocusState::Foreground = kit::focus_state(code) {
+                foreground = matches!(kit::focus_state(code), gam::FocusState::Foreground);
+                if foreground {
                     app.on_foreground();
+                    app.draw();
                 }
             }),
+            Some(AppOp::Tick) => {
+                app.on_tick();
+                pump::ack(&msg);
+            }
             Some(AppOp::Quit) => break,
             None => log::warn!("unknown opcode {:?}", msg.body.id()),
         }
+        // The pump ticks only while tiles move and somebody can see it.
+        if foreground && app.animating() {
+            pump.run();
+        } else {
+            pump.stop();
+        }
     }
+    pump.quit();
     kit::shutdown(&xns, sid)
 }

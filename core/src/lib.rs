@@ -1,9 +1,12 @@
-//! Penrose P3 tilings with no Xous dependencies.
+//! Penrose tilings with no Xous dependencies.
 //!
-//! * [`tiling`]: Robinson-triangle deflation, seeds, edge extraction.
-//! * [`model`]: menu / viewer state machine driven by decoded keys.
+//! * [`plane`]: any part of the endless plane, and how to colour it.
+//! * [`raster`]: a one-bit picture filled by parity.
+//! * [`model`]: where one stands, what the keys do, how tiles are laid and turn.
 
 pub mod model;
-pub mod tiling;
+pub mod plane;
+pub mod raster;
 
-pub use model::{Model, Outcome, Screen};
+#[cfg(test)]
+mod tests;

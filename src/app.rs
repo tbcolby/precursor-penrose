@@ -1,11 +1,17 @@
-//! Keys -> core, and drawing: a settings menu and the tiling as batched,
-//! clipped line segments.
+//! Keys -> core, and drawing: the tiles over the whole screen, and words along
+//! the bottom while somebody is there to read them.
 
+use gam::menu::{PixelColor, Point};
 use gam::GlyphStyle;
-use penrose_core::model::{Model, Outcome, Screen as View};
+use penrose_core::model::{Model, Outcome};
+use penrose_core::raster::Raster;
 use precursor_appkit::keys::Key;
-use precursor_appkit::layout::ListState;
-use precursor_appkit::screen::Screen;
+use precursor_appkit::screen::{Screen, MARGIN};
+
+/// Height of the words along the bottom.
+const WORDS: isize = 60;
+/// Milliseconds between two frames.
+pub const FRAME_MS: usize = 120;
 
 #[derive(PartialEq, Eq)]
 pub enum Action {
@@ -16,12 +22,29 @@ pub enum Action {
 pub struct App {
     screen: Screen,
     model: Model,
+    picture: Raster,
+    /// The picture as it is on the screen, and how many rows of it.
+    shown: Raster,
+    shown_rows: isize,
 }
 
 impl App {
-    pub fn new(screen: Screen) -> Self { Self { screen, model: Model::new() } }
+    pub fn new(screen: Screen) -> Self {
+        let size = screen.size();
+        Self { screen, model: Model::new(), picture: Raster::new(size.x as usize, size.y as usize), shown: Raster::default(), shown_rows: 0 }
+    }
 
     pub fn screen(&self) -> &Screen { &self.screen }
+
+    /// The pump runs only while tiles are laid or turn.
+    pub fn animating(&self) -> bool { self.model.animating() }
+
+    pub fn on_tick(&mut self) {
+        if self.animating() {
+            self.model.tick();
+            self.draw_changes();
+        }
+    }
 
     pub fn on_key(&mut self, key: Key) -> Action {
         match self.model.on_key(key) {
@@ -30,55 +53,60 @@ impl App {
         }
     }
 
-    pub fn on_foreground(&mut self) {
-        self.screen.refresh_size();
-        self.draw();
+    pub fn on_foreground(&mut self) { self.screen.refresh_size(); }
+
+    /// Rows of the picture that can be seen.
+    fn rows(&self) -> isize { self.screen.size().y - if self.model.words() { WORDS } else { 0 } }
+
+    /// Runs of dots in row `y` as rectangles.
+    fn run(y: usize) -> impl Fn((usize, usize)) -> (Point, Point) {
+        move |(x, n)| (Point::new(x as isize, y as isize), Point::new((x + n) as isize - 1, y as isize))
     }
 
     pub fn draw(&mut self) {
         self.screen.clear();
-        match self.model.screen {
-            View::Menu => self.draw_menu(),
-            View::Viewing => self.draw_viewing(),
+        self.model.render(&mut self.picture);
+        let rows = self.rows();
+        for y in 0..(rows as usize).min(self.picture.height()) {
+            self.screen.fill_rects(self.picture.runs(y).map(Self::run(y)), PixelColor::Dark);
+        }
+        if self.model.words() {
+            self.draw_words(rows);
         }
         self.screen.flush();
+        self.shown.clone_from(&self.picture);
+        self.shown_rows = rows;
     }
 
-    fn draw_menu(&mut self) {
-        let top = self.screen.header("Penrose Tiler");
-        let bottom = self.screen.footer("↑↓ choose · ←→ change · ⏎ go · Backspace leave");
-        let labels = self.model.labels();
-        let state = ListState { selected: self.model.field, top: 0 };
-        // The list takes the rows it needs, a note goes at the foot, the tiling in between.
-        let end = top + labels.len() as isize * (self.screen.line_height(GlyphStyle::Regular) + 4);
-        self.screen.list(top, end, &labels, &state);
-        let note = bottom - 2 * self.screen.line_height(GlyphStyle::Small);
-        self.screen.para(note, bottom, GlyphStyle::Small, "Two shapes of tile cover the plane, and the pattern never repeats.");
-        self.draw_figure(end + 8, note - 6);
-    }
-
-    fn draw_viewing(&mut self) {
-        let ((_, top), (_, bottom)) = self.screen.content_area();
-        self.draw_figure(top as isize, bottom as isize);
-        let title = format!("{} · level {}", self.model.seed.label(), self.model.level);
-        self.screen.header(&title);
-        self.screen.footer("↑↓ level · ←→ shape · Space shade · Backspace");
-    }
-
-    /// The tiling, fitted between rows `top` and `bottom`.
-    fn draw_figure(&mut self, top: isize, bottom: isize) {
-        let w = self.screen.size().x as i32;
-        let (dy, h) = (top as i32, (bottom - top) as i32);
-        if h < 60 {
+    /// The next frame: only what is different from the last one.
+    fn draw_changes(&mut self) {
+        if self.rows() != self.shown_rows {
+            return self.draw();
+        }
+        self.model.render(&mut self.picture);
+        if self.picture == self.shown {
             return;
         }
-        let shaded = self.model.shaded;
-        let fig = self.model.figure(w, h);
-        let shading = if shaded { fig.shading.as_slice() } else { &[] };
-        self.screen.lines(
-            fig.segments.iter().chain(shading).map(|&((x0, y0), (x1, y1))| ((x0, y0 + dy), (x1, y1 + dy))),
-            ((0, dy), (w - 1, dy + h - 1)),
-            1,
-        );
+        for y in 0..(self.shown_rows as usize).min(self.picture.height()) {
+            for (dark, ink) in [(false, PixelColor::Light), (true, PixelColor::Dark)] {
+                let runs = self.picture.new_runs(&self.shown, y, dark);
+                self.screen.fill_rects(runs.map(Self::run(y)), ink);
+            }
+        }
+        self.screen.flush();
+        self.shown.clone_from(&self.picture);
+    }
+
+    fn draw_words(&self, top: isize) {
+        let (size, m) = (self.screen.size(), &self.model);
+        self.screen.line(Point::new(0, top), Point::new(size.x - 1, top));
+        let line = |y: isize, style, text: &str| {
+            self.screen.text_in(Point::new(MARGIN, top + y), Point::new(size.x - MARGIN, top + y + 17), style, text);
+        };
+        self.screen.text_in(Point::new(MARGIN, top + 4), Point::new(110, top + 22), GlyphStyle::Bold, m.look().name());
+        self.screen.text_right(Point::new(size.x - MARGIN, top + 6), 220, GlyphStyle::Small, &m.place());
+        let hold = if m.held { "⏎ let go" } else { "⏎ hold still" };
+        line(25, GlyphStyle::Small, &format!("arrows walk · space colours · , . size · {hold}"));
+        line(42, GlyphStyle::Small, "n somewhere far · h home · r lay again · Backspace leave");
     }
 }
